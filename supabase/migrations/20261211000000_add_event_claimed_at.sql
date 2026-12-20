@@ -1,0 +1,1 @@
+ALTER TABLE events ADD COLUMN IF NOT EXISTS claimed_at timestamptz NOT NULL DEFAULT now();

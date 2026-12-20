@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+credentials.json
+dashboard/node_modules/
+dashboard/dist/

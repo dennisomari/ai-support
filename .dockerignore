@@ -1,0 +1,9 @@
+.env
+.venv
+.git
+credentials.json
+supabase
+evals
+knowledge_base
+__pycache__
+.pytest_cache

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Harbor &amp; Pine Support</title>
+    <style>
+      :root { font: 15px/1.5 system-ui, sans-serif; color: #20231f; background: #f5f6f2; }
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      header { display: flex; justify-content: space-between; align-items: center; padding: 1rem 5vw; background: white; border-bottom: 1px solid #dfe3da; }
+      main { max-width: 1200px; margin: 2rem auto; padding: 0 1rem; }
+      nav { display: flex; gap: .5rem; border-bottom: 1px solid #dfe3da; margin-bottom: 1.25rem; }
+      button, input, textarea { font: inherit; }
+      button { cursor: pointer; border: 1px solid #cbd2c5; background: white; padding: .55rem .85rem; border-radius: .45rem; }
+      button:hover { background: #edf1e9; }
+      button.active { background: #27382b; color: white; }
+      .toolbar { margin: 1rem 0; display: flex; gap: .7rem; align-items: center; }
+      .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; }
+      .panel { background: white; border: 1px solid #dfe3da; border-radius: .6rem; padding: 1rem; overflow: auto; }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { padding: .65rem; border-bottom: 1px solid #edf0ea; text-align: left; vertical-align: top; }
+      th { font-size: .82rem; color: #596156; }
+      tr[data-id] { cursor: pointer; }
+      tr[data-id]:hover { background: #f5f7f3; }
+      .badge { display: inline-block; border-radius: 2rem; padding: .12rem .55rem; background: #eef0eb; }
+      .escalated, .failed { color: #9c2828; background: #fae9e7; }
+      .message { padding: .8rem; margin: .7rem 0; border: 1px solid #dfe3da; border-radius: .5rem; white-space: pre-wrap; }
+      .message.out { margin-left: 2rem; background: #f1f3ee; }
+      .kb { display: grid; grid-template-columns: minmax(170px, .7fr) 2fr; gap: 1rem; }
+      .kb-list { display: flex; flex-direction: column; align-items: stretch; text-align: left; margin: .2rem 0; }
+      input, textarea { display: block; width: 100%; padding: .65rem; border: 1px solid #cbd2c5; border-radius: .4rem; margin: .5rem 0 1rem; }
+      textarea { min-height: 17rem; }
+      .login { max-width: 360px; margin: 12vh auto; }
+      .error { color: #9c2828; }
+      .muted { color: #697066; }
+      @media (max-width: 760px) { .grid, .kb { grid-template-columns: 1fr; } header { padding: 1rem; } main { margin-top: 1rem; } }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script>
+      const root = document.querySelector("#app");
+      const key = "support-dashboard-auth";
+      let activeTab = "events";
+      let selectedTicket = null;
+      let selectedEntry = null;
+      let entries = [];
+
+      function escapeHtml(value) {
+        return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+        })[char]);
+      }
+
+      async function api(path, options = {}) {
+        const headers = { Authorization: `Basic ${sessionStorage.getItem(key) || ""}`, ...options.headers };
+        if (options.body) headers["Content-Type"] = "application/json";
+        const response = await fetch(`/api${path}`, { ...options, headers });
+        if (response.status === 401) {
+          sessionStorage.removeItem(key);
+          renderLogin("Login expired. Please sign in again.");
+          throw new Error("Authentication required.");
+        }
+        if (!response.ok) throw new Error(await response.text());
+        return response.json();
+      }
+
+      function renderLogin(error = "") {
+        root.innerHTML = `<section class="panel login"><h1>Harbor &amp; Pine support</h1>
+          <form id="login"><label>Username<input name="username" autocomplete="username" required></label>
+          <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+          <p class="error">${escapeHtml(error)}</p><button>Sign in</button></form></section>`;
+        document.querySelector("#login").addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          sessionStorage.setItem(key, btoa(`${form.get("username")}:${form.get("password")}`));
+          try { await api("/login"); await renderApp(); }
+          catch (failure) {
+            const rejected = !sessionStorage.getItem(key);
+            sessionStorage.removeItem(key);
+            renderLogin(rejected ? "Wrong username or password." : failure.message);
+          }
+        });
+      }
+
+      function shell() {
+        root.innerHTML = `<header><strong>Harbor &amp; Pine support</strong><button id="logout">Log out</button></header>
+          <main><nav>${["events", "tickets", "knowledge-base"].map((tab) =>
+            `<button data-tab="${tab}" class="${activeTab === tab ? "active" : ""}">${tab === "knowledge-base" ? "Knowledge base" : tab[0].toUpperCase() + tab.slice(1)}</button>`
+          ).join("")}</nav><div id="content"></div></main>`;
+        document.querySelector("#logout").onclick = () => { sessionStorage.removeItem(key); renderLogin(); };
+        document.querySelectorAll("[data-tab]").forEach((button) => {
+          button.onclick = () => { activeTab = button.dataset.tab; renderApp(); };
+        });
+      }
+
+      async function renderEvents() {
+        const content = document.querySelector("#content");
+        content.innerHTML = `<div class="toolbar"><button id="poll">Check inbox now</button><span class="muted" id="notice"></span></div><div class="panel">Loading events…</div>`;
+        async function load() {
+          const events = await api("/events");
+          content.querySelector(".panel").innerHTML = `<table><thead><tr><th>ID</th><th>Status</th><th>Tries</th><th>Error</th><th>Created</th></tr></thead><tbody>${events.map((event) =>
+            `<tr><td>${event.id}</td><td><span class="badge ${escapeHtml(event.status)}">${escapeHtml(event.status)}</span></td><td>${event.attempts}</td><td>${escapeHtml(event.error)}</td><td>${new Date(event.created_at).toLocaleString()}</td></tr>`
+          ).join("")}</tbody></table>`;
+        }
+        try {
+          await load();
+          content.querySelector("#poll").onclick = async () => {
+            const button = content.querySelector("#poll");
+            button.disabled = true;
+            content.querySelector("#notice").textContent = "Checking…";
+            try { await api("/poll", { method: "POST" }); await load(); content.querySelector("#notice").textContent = "Inbox check finished."; }
+            catch (error) { content.querySelector("#notice").textContent = error.message; }
+            finally { button.disabled = false; }
+          };
+        } catch (error) { content.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`; }
+      }
+
+      async function renderTickets() {
+        const content = document.querySelector("#content");
+        content.innerHTML = `<div class="grid"><section class="panel">Loading tickets…</section><section class="panel muted">Select a ticket to view its messages.</section></div>`;
+        try {
+          const tickets = await api("/tickets");
+          content.querySelector(".panel").innerHTML = `<table><thead><tr><th>Subject</th><th>Customer</th><th>Category</th><th>Status</th></tr></thead><tbody>${tickets.map((ticket) =>
+            `<tr data-id="${ticket.id}"><td>${escapeHtml(ticket.subject)}</td><td>${escapeHtml(ticket.customer_email)}</td><td>${escapeHtml(ticket.category)}</td><td><span class="badge ${escapeHtml(ticket.status)}">${escapeHtml(ticket.status)}</span></td></tr>`
+          ).join("")}</tbody></table>`;
+          content.querySelectorAll("[data-id]").forEach((row) => row.onclick = async () => {
+            const ticket = tickets.find((item) => item.id === Number(row.dataset.id));
+            selectedTicket = ticket.id;
+            let messages;
+            try { messages = await api(`/tickets/${ticket.id}/messages`); }
+            catch (error) {
+              content.querySelectorAll(".panel")[1].innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
+              return;
+            }
+            if (selectedTicket !== ticket.id) return; // a newer click wins
+            content.querySelectorAll(".panel")[1].innerHTML = `<h2>${escapeHtml(ticket.subject)}</h2>
+              <p>Customer: ${escapeHtml(ticket.customer_email)} · Status: ${escapeHtml(ticket.status)}</p>
+              ${ticket.proposed_action ? `<p>Proposed action: ${escapeHtml(ticket.proposed_action)}</p>` : ""}
+              ${messages.map((message) => `<article class="message ${message.direction === "out" ? "out" : ""}"><small>${escapeHtml(message.from_address)} · ${new Date(message.created_at).toLocaleString()}</small><div>${escapeHtml(message.body)}</div></article>`).join("")}`;
+          });
+        } catch (error) { content.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`; }
+      }
+
+      async function renderKnowledgeBase() {
+        const content = document.querySelector("#content");
+        content.innerHTML = `<div class="panel">Loading knowledge base…</div>`;
+        try {
+          entries = await api("/knowledge-base");
+          const sections = [...new Set(entries.map((entry) => entry.section))];
+          content.innerHTML = `<div class="panel kb"><aside>${sections.map((section) => `<h3>${escapeHtml(section)}</h3>${entries.filter((entry) => entry.section === section).map((entry) =>
+            `<button class="kb-list" data-entry="${entry.id}">${escapeHtml(entry.title)}</button>`
+          ).join("")}`).join("")}</aside><section id="editor" class="muted">Select an entry to edit.</section></div>`;
+          content.querySelectorAll("[data-entry]").forEach((button) => button.onclick = () => {
+            selectedEntry = entries.find((entry) => entry.id === Number(button.dataset.entry));
+            content.querySelector("#editor").innerHTML = `<label>Title<input id="entry-title" value="${escapeHtml(selectedEntry.title)}"></label>
+              <label>Content<textarea id="entry-content">${escapeHtml(selectedEntry.content)}</textarea></label>
+              <button id="save-entry">Save changes</button><span id="save-status" class="muted"></span>`;
+            content.querySelector("#save-entry").onclick = async () => {
+              const status = content.querySelector("#save-status");
+              status.textContent = "Saving…";
+              try {
+                const updated = await api(`/knowledge-base/${selectedEntry.id}`, {
+                  method: "PUT",
+                  body: JSON.stringify({ title: content.querySelector("#entry-title").value, content: content.querySelector("#entry-content").value })
+                });
+                entries = entries.map((entry) => entry.id === updated.id ? updated : entry);
+                button.textContent = updated.title;
+                status.textContent = "Saved.";
+              } catch (error) { status.textContent = error.message; }
+            };
+          });
+        } catch (error) { content.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`; }
+      }
+
+      async function renderApp() {
+        shell();
+        if (activeTab === "events") await renderEvents();
+        if (activeTab === "tickets") await renderTickets();
+        if (activeTab === "knowledge-base") await renderKnowledgeBase();
+      }
+
+      if (sessionStorage.getItem(key)) renderApp().catch((error) => renderLogin(error.message));
+      else renderLogin();
+    </script>
+  </body>
+</html>
